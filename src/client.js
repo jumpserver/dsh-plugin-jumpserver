@@ -296,7 +296,7 @@ function JumpServerPage({ request, t, onManagePlugin }) {
     connection && h('section', { className: 'jsm-card', 'data-connection': PLUGIN_ID, 'aria-labelledby': 'jumpserver-connection-title' },
       h('div', { className: 'jsm-head' }, h('h2', { id: 'jumpserver-connection-title' }, t('connection')), h('span', { className: 'jsm-status', 'data-state': connection.status, role: 'status' }, t(connection.status))),
       h('div', { className: 'jsm-url' }, connection.url),
-      connection.error && h('div', { className: 'jsm-error' }, connection.error),
+      connection.error && connection.error !== error && h('div', { className: 'jsm-error' }, connection.error),
       h('div', { className: 'jsm-actions' },
         connection.authorized ? action('logout', logout, { className: 'jsm-danger' })
           : connection.enabled && action('authorize', authorize, { className: 'jsm-primary' }),

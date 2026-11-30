@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events';
 import { authorizeInBrowser } from '../lib/client-authorization.js';
 import { openBrowser } from '../lib/browser.js';
 import { readFileSync } from 'node:fs';
-import { PLUGIN_PACKAGE, PLUGIN_VERSION, DISPLAY_NAME, GITHUB_URL } from '../lib/identity.js';
+import { PLUGIN_ID, PLUGIN_PACKAGE, PLUGIN_VERSION, DISPLAY_NAME, GITHUB_URL } from '../lib/identity.js';
 
 const authorizeUrl = 'https://jumpserver.example/authorize?state=fixture&code_challenge=fixture';
 
@@ -74,12 +74,55 @@ test('headless and SSH sessions keep manual consent; invalid URLs never launch a
   } }), false);
 });
 
-// Exercise the actual header lifecycle without loading a browser or the host UI.
+// Exercise the page and header lifecycles without loading a browser or the host UI.
 const clientSource = readFileSync(new URL('../src/client.js', import.meta.url), 'utf8');
 const headerSource = clientSource.slice(clientSource.indexOf('function PluginHeader('), clientSource.indexOf('\nfunction JumpServerPage('));
 const flush = () => new Promise(resolve => setImmediate(resolve));
 const updateState = extra => ({ currentVersion: PLUGIN_VERSION, latestVersion: '99.0.0', available: true, canInstall: true,
   installing: false, installedVersion: null, needsRestart: false, updateError: null, ...extra });
+
+test('browser authorization shows a registration failure once when connection status catches up', async () => {
+  const message = '此站点未开启自动客户端注册，请在 JumpServer Agent / MCP 设置启用 DCR';
+  let row = { id: 'connection', enabled: true, status: 'needs-auth', error: '' };
+  const request = async ({ action }) => {
+    if (action === 'status') return row;
+    if (action === 'logs') return [];
+    assert.equal(action, 'authorize');
+    row = { ...row, status: 'error', error: message };
+    throw Object.assign(new Error(message), { code: 'registration_disabled' });
+  };
+  const states = [];
+  let cursor = 0, effect, poll;
+  const React = {
+    useState(initial) {
+      const index = cursor++;
+      if (!(index in states)) states[index] = initial;
+      return [states[index], value => { states[index] = typeof value === 'function' ? value(states[index]) : value; }];
+    },
+    useEffect: callback => { effect = callback; },
+    useCallback: callback => callback,
+  };
+  const pageSource = clientSource.slice(clientSource.indexOf('function JumpServerPage('), clientSource.indexOf('function registerPage('));
+  const Page = new Function('React', 'h', 'PluginHeader', 'ToolsCatalog', 'DISPLAY_NAME', 'PLUGIN_ID',
+    'emptyConnection', 'authorizeInBrowser', 'setInterval', 'clearInterval', `${pageSource}; return JumpServerPage;`)(
+    React, (type, props, ...children) => ({ type, props, children }), 'header', 'tools', DISPLAY_NAME, PLUGIN_ID,
+    { url: '' }, (request, id) => authorizeInBrowser(request, id, { location: new URL('https://dsh.example'), open: () => null }),
+    callback => { poll = callback; }, () => {});
+  const elements = node => node?.type ? [node, ...node.children.flatMap(elements)] : [];
+  const render = () => { cursor = 0; return elements(Page({ request, t: key => key })); };
+  const errors = () => render().filter(node => node.props?.className === 'jsm-error').map(node => node.children[0]);
+  render();
+  const unmount = effect();
+  await flush();
+  await render().find(node => node.type === 'button' && node.children[0] === 'authorize').props.onClick();
+  assert.deepEqual(errors(), [message]);
+  await poll();
+  assert.deepEqual(errors(), [message]);
+  row = { ...row, error: 'Connection unavailable' };
+  await poll();
+  assert.deepEqual(errors().sort(), [message, row.error].sort());
+  unmount();
+});
 
 function header(request, onManagePlugin) {
   const states = [], timers = new Map(), actions = [], installing = [];
